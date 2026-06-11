@@ -80,16 +80,26 @@ void compute_energy_contribution(const std::vector<Particle>& particles, int sta
     total_energy += local_energy;
 }
 
-void worker(int id, std::vector<Particle>& particles, std::vector<double>& fx, std::vector<double>& fy, std::vector<double>& fz, std::barrier<>& sync_point) {
-    int chunk_size = (particles.size() + NUM_THREADS - 1) / NUM_THREADS;
+void worker(int id, int num_threads, int num_steps, std::vector<Particle>& particles, std::vector<double>& fx, std::vector<double>& fy, std::vector<double>& fz, std::barrier<>& sync_point) {
+    int chunk_size = (particles.size() + num_threads - 1) / num_threads;
     int start = id * chunk_size;
     int end = std::min(start + chunk_size, (int)particles.size());
 
-    for (int step = 0; step < NUM_STEPS; ++step) {
+    for (int step = 0; step < num_steps; ++step) {
         update_forces(particles, fx, fy, fz, start, end);
         sync_point.arrive_and_wait();
         update_positions(particles, fx, fy, fz, start, end);
         sync_point.arrive_and_wait();
+
+        // Every 10 steps, aggregate the system's total kinetic energy.
+        // Thread 0 resets the shared accumulator; each thread then adds its
+        // chunk's contribution under the mutex (critical section).
+        if (step % 10 == 0) {
+            if (id == 0) total_energy = 0.0;
+            sync_point.arrive_and_wait();
+            compute_energy_contribution(particles, start, end);
+            sync_point.arrive_and_wait();
+        }
     }
 }
 
@@ -125,7 +135,7 @@ int main(int argc, char* argv[]) {
     std::vector<std::thread> workers;
 
     for (int i = 0; i < threads; ++i) {
-        workers.emplace_back(worker, i, std::ref(particles), std::ref(fx), std::ref(fy), std::ref(fz), std::ref(sync_point));
+        workers.emplace_back(worker, i, threads, steps, std::ref(particles), std::ref(fx), std::ref(fy), std::ref(fz), std::ref(sync_point));
     }
 
     for (auto& t : workers) {
