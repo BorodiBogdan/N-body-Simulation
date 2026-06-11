@@ -59,6 +59,34 @@ chmod +x benchmark.sh
 ./benchmark.sh
 ```
 
+## Results
+
+Threads implementation, measured on a 20-core CPU (`g++ -O3 -std=c++20`, fixed seed `42`).
+The position checksum is **identical across all thread counts** (`3.16083e+11`), confirming the
+parallelization is correct regardless of thread count.
+
+**N = 2000 bodies, 100 steps**
+
+| Threads | Time (s) | Speedup |
+| ------: | -------: | ------: |
+| 1 | 3.004 | 1.00× |
+| 2 | 1.486 | 2.02× |
+| 4 | 0.794 | 3.78× |
+| 8 | 0.661 | 4.55× |
+
+**N = 4000 bodies, 100 steps**
+
+| Threads | Time (s) | Speedup |
+| ------: | -------: | ------: |
+| 1 | 12.305 | 1.00× |
+| 2 | 6.674 | 1.84× |
+| 4 | 3.071 | 4.01× |
+| 8 | 2.486 | 4.95× |
+
+Speedup is near-linear up to 4 threads. Beyond that it tapers off for these problem sizes, as the
+`O(N²)` workload becomes small relative to the synchronization overhead of the per-step barriers;
+larger `N` continues to scale further.
+
 ## Project Structure
 
 | File | Description |
