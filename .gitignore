@@ -1,0 +1,25 @@
+# Compiled binaries
+nbody_threads
+nbody_mpi
+nbody_opencl
+*.o
+*.exe
+*.out
+
+# Runtime artifacts
+checkpoint.bin
+
+# LaTeX build artifacts
+*.aux
+*.log
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+*.out
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
