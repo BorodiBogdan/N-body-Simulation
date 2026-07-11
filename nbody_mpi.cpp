@@ -5,6 +5,7 @@
 #include <random>
 #include <fstream>
 #include <string>
+#include <cstdlib>
 #include <sys/stat.h>
 
 const double G = 6.67430e-11;
@@ -81,10 +82,17 @@ void compute_forces(int n, int local_n, int offset,
 
 int main(int argc, char* argv[]) {
     MPI_Init(&argc, &argv);
+    MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN);
 
     int rank, size;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &size);
+
+    int inject_fault_step = -1;
+    int inject_fault_rank = size > 1 ? 1 : 0;
+    if (const char* env = std::getenv("NBODY_INJECT_FAULT")) {
+        inject_fault_step = std::atoi(env);
+    }
 
     int n = DEFAULT_NUM_BODIES;
     int total_steps = NUM_STEPS;
@@ -131,16 +139,25 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // broadcast data to all processes
-    MPI_Bcast(&start_step, 1, MPI_INT, 0, MPI_COMM_WORLD);
-    MPI_Bcast(x.data(), n, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-    MPI_Bcast(y.data(), n, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-    MPI_Bcast(z.data(), n, MPI_DOUBLE, 0, MPI_COMM_WORLD);
-    MPI_Bcast(mass.data(), n, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+    int bcast_rc = MPI_SUCCESS;
+    bcast_rc |= MPI_Bcast(&start_step, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    bcast_rc |= MPI_Bcast(x.data(), n, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+    bcast_rc |= MPI_Bcast(y.data(), n, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+    bcast_rc |= MPI_Bcast(z.data(), n, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+    bcast_rc |= MPI_Bcast(mass.data(), n, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+    if (bcast_rc != MPI_SUCCESS) {
+        std::cerr << "Rank " << rank << ": broadcast failed, aborting." << std::endl;
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
 
     double start_time = MPI_Wtime();
 
     for (int step = start_step; step < total_steps; ++step) {
+        if (rank == inject_fault_rank && step == inject_fault_step) {
+            std::cerr << "Rank " << rank << ": injected fault at step " << step << std::endl;
+            std::exit(1);
+        }
+
         compute_forces(n, local_n, rank * local_n, x, y, z, mass, fx, fy, fz);
 
         std::vector<double> local_x_new(local_n);
@@ -162,9 +179,14 @@ int main(int argc, char* argv[]) {
             local_z_new[i] = z[global_i] + vz[i] * DT;
         }
 
-        MPI_Allgather(local_x_new.data(), local_n, MPI_DOUBLE, x.data(), local_n, MPI_DOUBLE, MPI_COMM_WORLD);
-        MPI_Allgather(local_y_new.data(), local_n, MPI_DOUBLE, y.data(), local_n, MPI_DOUBLE, MPI_COMM_WORLD);
-        MPI_Allgather(local_z_new.data(), local_n, MPI_DOUBLE, z.data(), local_n, MPI_DOUBLE, MPI_COMM_WORLD);
+        int allgather_rc = MPI_SUCCESS;
+        allgather_rc |= MPI_Allgather(local_x_new.data(), local_n, MPI_DOUBLE, x.data(), local_n, MPI_DOUBLE, MPI_COMM_WORLD);
+        allgather_rc |= MPI_Allgather(local_y_new.data(), local_n, MPI_DOUBLE, y.data(), local_n, MPI_DOUBLE, MPI_COMM_WORLD);
+        allgather_rc |= MPI_Allgather(local_z_new.data(), local_n, MPI_DOUBLE, z.data(), local_n, MPI_DOUBLE, MPI_COMM_WORLD);
+        if (allgather_rc != MPI_SUCCESS) {
+            std::cerr << "Rank " << rank << ": allgather failed at step " << step << ", aborting." << std::endl;
+            MPI_Abort(MPI_COMM_WORLD, 1);
+        }
 
         // checkpoint periodically
         if (rank == 0 && step % CHECKPOINT_INTERVAL == 0) {

@@ -30,7 +30,7 @@ p_new   = p_old + v_new · dt
 ### MPI (`nbody_mpi.cpp`)
 - **Decomposition:** block decomposition — each process owns `N / P` particles (`N` must be divisible by the number of processes).
 - **Communication:** `MPI_Allgather` redistributes updated positions to every process at the end of each step.
-- **Fault tolerance:** Rank 0 checkpoints the full state to `checkpoint.bin` every 20 steps. On startup, if a checkpoint exists it is loaded and broadcast to all ranks, so an interrupted run resumes from the last checkpoint instead of restarting.
+- **Fault tolerance:** rank 0 checkpoints the full state to `checkpoint.bin` every 20 steps. `MPI_ERRORS_RETURN` is set on `MPI_COMM_WORLD` so a failed `MPI_Bcast`/`MPI_Allgather` is caught and reported instead of the job dying silently. `run_mpi_fault_tolerant.sh` supervises the job: if a rank crashes and `mpirun` exits non-zero, it automatically relaunches, and the run resumes from the last checkpoint rather than a human having to notice and restart it manually.
 
 ## Build & Run
 
@@ -48,7 +48,22 @@ mpic++ -O3 nbody_mpi.cpp -o nbody_mpi
 mpirun -np 4 ./nbody_mpi [bodies] [steps]       # defaults: 1000 100
 ```
 
-To test fault tolerance: interrupt the MPI run mid-execution (`Ctrl+C`), then launch it again — it will resume from the last checkpoint.
+### Fault tolerance
+
+`run_mpi_fault_tolerant.sh` runs the MPI version under a supervisor loop that automatically restarts it from the last checkpoint if a rank crashes:
+
+```bash
+chmod +x run_mpi_fault_tolerant.sh
+./run_mpi_fault_tolerant.sh [bodies] [steps] [processes]      # defaults: 1000 100 4
+```
+
+To exercise the recovery path, set `NBODY_INJECT_FAULT=<step>` so one rank deliberately exits at that step:
+
+```bash
+NBODY_INJECT_FAULT=30 ./run_mpi_fault_tolerant.sh 4000 100 4
+```
+
+The supervisor will detect the failed run, relaunch `mpirun`, and the simulation resumes from the last checkpoint instead of restarting from scratch. It retries up to 5 times before giving up.
 
 ## Benchmarks
 
@@ -62,30 +77,36 @@ chmod +x benchmark.sh
 ## Results
 
 Threads implementation, measured on a 20-core CPU (`g++ -O3 -std=c++20`, fixed seed `42`).
-The position checksum is **identical across all thread counts** (`3.16083e+11`), confirming the
-parallelization is correct regardless of thread count.
+The position checksum is **identical across all thread counts** (`5.07354e+11` for N=4000),
+confirming the parallelization is correct regardless of thread count.
 
 **N = 2000 bodies, 100 steps**
 
 | Threads | Time (s) | Speedup |
 | ------: | -------: | ------: |
-| 1 | 3.004 | 1.00× |
-| 2 | 1.486 | 2.02× |
-| 4 | 0.794 | 3.78× |
-| 8 | 0.661 | 4.55× |
+| 1 | 2.973 | 1.00× |
+| 2 | 1.475 | 2.02× |
+| 4 | 0.788 | 3.77× |
+| 8 | 0.646 | 4.60× |
 
 **N = 4000 bodies, 100 steps**
 
 | Threads | Time (s) | Speedup |
 | ------: | -------: | ------: |
-| 1 | 12.305 | 1.00× |
-| 2 | 6.674 | 1.84× |
-| 4 | 3.071 | 4.01× |
-| 8 | 2.486 | 4.95× |
+| 1 | 11.996 | 1.00× |
+| 2 | 5.978 | 2.01× |
+| 4 | 3.264 | 3.68× |
+| 8 | 2.454 | 4.89× |
 
-Speedup is near-linear up to 4 threads. Beyond that it tapers off for these problem sizes, as the
-`O(N²)` workload becomes small relative to the synchronization overhead of the per-step barriers;
-larger `N` continues to scale further.
+`benchmark.sh` runs the threaded version at 8 threads (matching the config above), so the ~5x
+headline speedup reflects what the script actually measures. Speedup is near-linear up to 4
+threads; beyond that it tapers off for these problem sizes, as the `O(N²)` workload becomes small
+relative to the synchronization overhead of the per-step barriers — larger `N` continues to scale
+further.
+
+`benchmark.sh` also times the MPI version at 8 processes for the same `N` values (`grep "Time:"`
+output) — run it on a machine with an MPI implementation installed (e.g. OpenMPI via WSL) to get
+distributed-version numbers alongside the threaded ones above.
 
 ## Project Structure
 
@@ -93,6 +114,7 @@ larger `N` continues to scale further.
 | --- | --- |
 | `nbody_threads.cpp` | Shared-memory implementation using `std::thread` + `std::barrier` |
 | `nbody_mpi.cpp` | Distributed implementation using MPI with checkpoint/restart |
+| `run_mpi_fault_tolerant.sh` | Supervisor script that auto-restarts the MPI run from the last checkpoint if a rank crashes |
 | `benchmark.sh` | Compiles both versions and runs a sweep over body counts |
 | `documentation.tex` / `documentation.pdf` | Full project report (algorithms, design, performance analysis) |
 
